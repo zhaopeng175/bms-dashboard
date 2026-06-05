@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>BMS 电池管理系统 - 实时监控</title>
+
+<!-- MQTT.js CDN -->
+<script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+<!-- Chart.js CDN -->
+<script src="https://unpkg.com/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+<style>
+/* ============== CSS Reset & Variables ============== */
+:root {
+  --bg: #0a0e17;
+  --card-bg: #111827;
+  --card-border: #1f2937;
+  --text: #e5e7eb;
+  --text-dim: #9ca3af;
+  --accent: #3b82f6;
+  --accent-glow: rgba(59,130,246,0.3);
+  --green: #10b981;
+  --green-glow: rgba(16,185,129,0.3);
+  --yellow: #f59e0b;
+  --yellow-glow: rgba(245,158,11,0.3);
+  --red: #ef4444;
+  --red-glow: rgba(239,68,68,0.3);
+  --orange: #f97316;
+  --radius: 12px;
+  --gap: 12px;
+  --font-mono: 'SF Mono','Cascadia Code','Consolas',monospace;
+}
+
+* { margin:0; padding:0; box-sizing:border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+               'Microsoft YaHei', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ============== Header ============== */
+.header {
+  background: linear-gradient(135deg, #111827 0%, #1a1f35 100%);
+  border-bottom: 1px solid var(--card-border);
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 100;
+}
+
+.header-left { display:flex; align-items:center; gap:12px; }
+.header-logo {
+  width: 36px; height: 36px;
+  background: var(--accent);
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: bold; font-size: 16px; color: #fff;
+}
+.header h1 { font-size: 18px; font-weight: 600; white-space: nowrap; }
+.header-sub { font-size: 11px; color: var(--text-dim); }
+
+/* Status Badge */
+.status-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 20px;
+  font-size: 12px; font-weight: 600;
+}
+.status-online  { background: rgba(16,185,129,0.15); color: var(--green); }
+.status-offline { background: rgba(239,68,68,0.15);  color: var(--red); }
+.status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  animation: pulse 2s infinite;
+}
+.status-dot.online  { background: var(--green); box-shadow: 0 0 8px var(--green-glow); }
+.status-dot.offline { background: var(--red);  box-shadow: 0 0 8px var(--red-glow); }
+
+@keyframes pulse {
+  0%,100% { opacity: 1; }
+  50%     { opacity: 0.4; }
+}
+
+/* ============== Layout ============== */
+.container { max-width: 1400px; margin: 0 auto; padding: 16px; }
+
+/* Grid */
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--gap);
+}
+
+/* Card */
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius);
+  padding: 16px;
+  transition: border-color 0.3s, box-shadow 0.3s;
+}
+.card:hover { border-color: #374151; }
+.card-header {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 12px;
+}
+.card-title { font-size: 13px; color: var(--text-dim); font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
+.card-icon { font-size: 20px; }
+
+/* Big Value Card */
+.big-value {
+  font-family: var(--font-mono);
+  font-size: 36px; font-weight: 700;
+  line-height: 1.1;
+}
+.big-value .unit { font-size: 14px; color: var(--text-dim); font-weight: 400; margin-left: 4px; }
+.sub-value { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
+
+/* Alarm Card */
+.alarm-card { border-left: 3px solid var(--green); }
+.alarm-card.warn  { border-left-color: var(--yellow); }
+.alarm-card.error { border-left-color: var(--red); }
+.alarm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.alarm-item {
+  padding: 8px 10px; border-radius: 6px;
+  font-size: 12px; text-align: center;
+  background: rgba(16,185,129,0.1); color: var(--green);
+  border: 1px solid rgba(16,185,129,0.2);
+  transition: all 0.3s;
+}
+.alarm-item.active {
+  background: rgba(239,68,68,0.15); color: var(--red);
+  border-color: rgba(239,68,68,0.4);
+  animation: alarm-flash 1s infinite;
+}
+
+@keyframes alarm-flash {
+  0%,100% { opacity: 1; }
+  50%     { opacity: 0.6; }
+}
+
+/* Info Row */
+.info-row {
+  display: flex; justify-content: space-between;
+  padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.04);
+  font-size: 13px;
+}
+.info-label { color: var(--text-dim); }
+.info-value { font-family: var(--font-mono); font-weight: 500; }
+
+/* Chart Container */
+.chart-container {
+  position: relative;
+  height: 280px;
+  margin-top: 8px;
+}
+.chart-full { grid-column: 1 / -1; }
+
+/* Buttons */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 16px; border-radius: 8px;
+  font-size: 13px; font-weight: 500;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg); color: var(--text);
+  cursor: pointer; transition: all 0.2s;
+  white-space: nowrap;
+}
+.btn:hover { border-color: var(--accent); background: rgba(59,130,246,0.1); }
+.btn-danger  { border-color: rgba(239,68,68,0.3); color: var(--red); }
+.btn-danger:hover { background: rgba(239,68,68,0.1); }
+.btn-success { border-color: rgba(16,185,129,0.3); color: var(--green); }
+.btn-success:hover { background: rgba(16,185,129,0.1); }
+
+.btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ============== Footer ============== */
+.footer {
+  text-align: center; padding: 20px;
+  font-size: 11px; color: var(--text-dim);
+  border-top: 1px solid var(--card-border);
+  margin-top: 24px;
+}
+
+/* ============== Mobile ============== */
+@media (max-width: 640px) {
+  .header h1 { font-size: 15px; }
+  .big-value { font-size: 28px; }
+  .dashboard-grid { grid-template-columns: 1fr; }
+  .chart-container { height: 220px; }
+}
+
+/* Connection Toast */
+.toast {
+  position: fixed; top: 60px; right: 20px; z-index: 999;
+  padding: 10px 18px; border-radius: 8px;
+  font-size: 13px; animation: slideIn 0.3s ease;
+  pointer-events: none;
+}
+.toast.info  { background: rgba(59,130,246,0.9); color: #fff; }
+.toast.error { background: rgba(239,68,68,0.9);  color: #fff; }
+.toast.ok    { background: rgba(16,185,129,0.9); color: #fff; }
+
+@keyframes slideIn {
+  from { transform: translateX(100px); opacity: 0; }
+  to   { transform: translateX(0);     opacity: 1; }
+}
+</style>
+</head>
+<body>
+
+<!-- ==================== Header ==================== -->
+<div class="header">
+  <div class="header-left">
+    <div class="header-logo">⚡</div>
+    <div>
+      <h1>BMS 电池管理系统</h1>
+      <div class="header-sub">BCU-001 实时监控</div>
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+    <span id="updateTime" style="font-family:var(--font-mono);font-size:12px;color:var(--text-dim);">--</span>
+    <div id="connBadge" class="status-badge status-offline">
+      <span class="status-dot offline"></span>
+      <span id="connText">未连接</span>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== Main Container ==================== -->
+<div class="container">
+
+  <!-- Row 1: Key Metrics -->
+  <div class="dashboard-grid" style="margin-bottom:12px;">
+
+    <!-- 总电压 -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">总电压</span><span class="card-icon">🔋</span>
+      </div>
+      <div class="big-value" id="val_total_vol">--<span class="unit">V</span></div>
+      <div class="sub-value" id="val_vol_range">--</div>
+    </div>
+
+    <!-- 电流 -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">电流</span><span class="card-icon">⚡</span>
+      </div>
+      <div class="big-value" id="val_current">--<span class="unit">A</span></div>
+      <div class="sub-value" id="val_power">功率: -- W</div>
+    </div>
+
+    <!-- SOC -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">SOC 荷电状态</span><span class="card-icon">📊</span>
+      </div>
+      <div class="big-value" id="val_soc">--<span class="unit">%</span></div>
+      <div class="sub-value">
+        <span>SOH: <b id="val_soh">--</b>%</span> |
+        <span>SOE: <b id="val_soe">--</b>%</span>
+      </div>
+    </div>
+
+    <!-- 充放电状态 -->
+    <div class="card" id="card_charge_state">
+      <div class="card-header">
+        <span class="card-title">充放电状态</span><span class="card-icon">🔄</span>
+      </div>
+      <div class="big-value" id="val_charge_state" style="font-size:28px;">--</div>
+      <div class="sub-value">
+        继电器: P<b id="val_relay_p">--</b> N<b id="val_relay_n">--</b>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Row 2: Cell Voltage + Temperature -->
+  <div class="dashboard-grid" style="margin-bottom:12px;">
+
+    <!-- 单体电压 -->
+    <div class="card" style="grid-column:span 2;">
+      <div class="card-header">
+        <span class="card-title">单体电压</span><span class="card-icon">📈</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
+        <div class="info-row"><span class="info-label">最高</span><span class="info-value" id="val_cv_max">-- mV</span></div>
+        <div class="info-row"><span class="info-label">平均</span><span class="info-value" id="val_cv_avg">-- mV</span></div>
+        <div class="info-row"><span class="info-label">最低</span><span class="info-value" id="val_cv_min">-- mV</span></div>
+      </div>
+      <div class="info-row">
+        <span class="info-label">压差</span><span class="info-value" id="val_cv_delta">-- mV</span>
+        <span class="info-label">最高编号</span><span class="info-value" id="val_cv_max_id">--</span>
+        <span class="info-label">最低编号</span><span class="info-value" id="val_cv_min_id">--</span>
+      </div>
+    </div>
+
+    <!-- 温度 -->
+    <div class="card" style="grid-column:span 2;">
+      <div class="card-header">
+        <span class="card-title">温度</span><span class="card-icon">🌡️</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px;">
+        <div class="info-row"><span class="info-label">最高</span><span class="info-value" id="val_tp_max">-- °C</span></div>
+        <div class="info-row"><span class="info-label">平均</span><span class="info-value" id="val_tp_avg">-- °C</span></div>
+        <div class="info-row"><span class="info-label">最低</span><span class="info-value" id="val_tp_min">-- °C</span></div>
+      </div>
+      <div class="info-row">
+        <span class="info-label">温差</span><span class="info-value" id="val_tp_delta">-- °C</span>
+        <span class="info-label">最高编号</span><span class="info-value" id="val_tp_max_id">--</span>
+        <span class="info-label">最低编号</span><span class="info-value" id="val_tp_min_id">--</span>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Row 3: Alarms -->
+  <div class="dashboard-grid" style="margin-bottom:12px;">
+    <div class="card alarm-card chart-full" id="alarmCard">
+      <div class="card-header">
+        <span class="card-title">告警状态</span>
+        <span id="alarmLevel" style="font-family:var(--font-mono);font-weight:600;">无告警</span>
+      </div>
+      <div class="alarm-grid" id="alarmGrid">
+        <div class="alarm-item" data-alarm="hv">总压高</div>
+        <div class="alarm-item" data-alarm="lv">总压低</div>
+        <div class="alarm-item" data-alarm="ht">温度高</div>
+        <div class="alarm-item" data-alarm="lt">温度低</div>
+        <div class="alarm-item" data-alarm="cc">充电过流</div>
+        <div class="alarm-item" data-alarm="dc">放电过流</div>
+        <div class="alarm-item" data-alarm="insu">绝缘</div>
+        <div class="alarm-item" data-alarm="dv">压差</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 4: Chart -->
+  <div class="dashboard-grid" style="margin-bottom:12px;">
+    <div class="card chart-full">
+      <div class="card-header">
+        <span class="card-title">历史趋势（近5分钟）</span>
+        <select id="chartSelect" style="background:var(--card-bg);color:var(--text);border:1px solid var(--card-border);padding:4px 8px;border-radius:6px;font-size:12px;">
+          <option value="voltage">总电压</option>
+          <option value="soc">SOC</option>
+          <option value="current">电流</option>
+          <option value="temp">温度</option>
+        </select>
+      </div>
+      <div class="chart-container">
+        <canvas id="historyChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 5: Info + Commands -->
+  <div class="dashboard-grid" style="margin-bottom:12px;">
+
+    <!-- 系统信息 -->
+    <div class="card">
+      <div class="card-header"><span class="card-title">系统信息</span></div>
+      <div class="info-row"><span class="info-label">设备ID</span><span class="info-value" id="info_id">BCU001</span></div>
+      <div class="info-row"><span class="info-label">数据序号</span><span class="info-value" id="val_seq">--</span></div>
+      <div class="info-row"><span class="info-label">绝缘 P</span><span class="info-value" id="val_insu_p">-- kΩ</span></div>
+      <div class="info-row"><span class="info-label">绝缘 N</span><span class="info-value" id="val_insu_n">-- kΩ</span></div>
+      <div class="info-row"><span class="info-label">累计充电</span><span class="info-value" id="val_chg_cap">-- AH</span></div>
+      <div class="info-row"><span class="info-label">累计放电</span><span class="info-value" id="val_dchg_cap">-- AH</span></div>
+      <div class="info-row"><span class="info-label">DTU状态</span><span class="info-value" id="val_dtu_st">--</span></div>
+    </div>
+
+    <!-- 远程控制 -->
+    <div class="card">
+      <div class="card-header">
+        <span class="card-title">远程控制</span><span class="card-icon">🎮</span>
+      </div>
+      <div class="btn-group" style="flex-direction:column;">
+        <button class="btn btn-success" onclick="sendCmd('read')">📡 立即刷新</button>
+        <button class="btn" onclick="sendCmd('relay_on')">🔌 闭合继电器</button>
+        <button class="btn btn-danger" onclick="sendCmd('relay_off')">🔌 断开继电器</button>
+        <button class="btn" onclick="sendCmd('query_status')">ℹ️ 查询状态</button>
+      </div>
+      <div id="cmdResult" style="margin-top:10px;font-size:12px;color:var(--text-dim);"></div>
+    </div>
+
+  </div>
+
+</div>
+
+<!-- ==================== Footer ==================== -->
+<div class="footer">
+  BMS Cloud Dashboard v1.0 &nbsp;|&nbsp;
+  MQTT Broker: <span id="brokerInfo">broker.emqx.io</span> &nbsp;|&nbsp;
+  <span id="packetCount">收到数据包: 0</span>
+</div>
+
+<!-- ==================== Toast Container ==================== -->
+<div id="toastContainer"></div>
+
+<!-- ==================== JavaScript ==================== -->
+<script>
+// ==================== CONFIGURATION ====================
+// 修改这里来切换 MQTT Broker
+const MQTT_CONFIG = {
+  // EMQX 公共 Broker (免费测试用)
+  broker: 'broker.emqx.io',
+  port: 8083,           // WebSocket 端口
+  // 如果部署了自有 EMQX，修改为你的服务器地址
+  // broker: 'your-server.com',
+  // port: 8083,
+  // username: 'your_username',
+  // password: 'your_password',
+
+  clientId: 'bms_web_' + Math.random().toString(16).substr(2, 8),
+  topicData:   'bcu/BCU001/data',   // 订阅: 接收数据
+  topicCmd:    'bcu/BCU001/cmd',    // 发布: 发送指令
+  topicHb:     'bcu/BCU001/hb',     // 订阅: 心跳
+};
+
+// ==================== STATE ====================
+let mqttClient = null;
+let connected = false;
+let packetCount = 0;
+let lastData = null;
+let historyData = {
+  voltage: [], soc: [], current: [], temp: [],
+  labels: []
+};
+const MAX_HISTORY = 60; // 保留最近60个数据点 (5秒间隔 = 5分钟)
+
+// ==================== DOM REFS ====================
+const $ = (id) => document.getElementById(id);
+
+// ==================== MQTT CONNECTION ====================
+function connectMQTT() {
+  const { broker, port, clientId, topicData, topicCmd, topicHb } = MQTT_CONFIG;
+
+  showToast('正在连接 MQTT...', 'info');
+
+  try {
+    mqttClient = mqtt.connect(`ws://${broker}:${port}/mqtt`, {
+      clientId: clientId,
+      keepalive: 60,
+      clean: true,
+      reconnectPeriod: 5000,   // 5秒自动重连
+      connectTimeout: 10000,
+    });
+  } catch(e) {
+    showToast('MQTT 连接失败: ' + e.message, 'error');
+    return;
+  }
+
+  mqttClient.on('connect', () => {
+    connected = true;
+    updateConnBadge(true);
+    showToast('MQTT 已连接!', 'ok');
+
+    // 订阅数据主题
+    mqttClient.subscribe(topicData, { qos: 1 }, (err) => {
+      if (!err) console.log('✅ 已订阅: ' + topicData);
+    });
+    // 订阅心跳主题
+    mqttClient.subscribe(topicHb, { qos: 0 }, (err) => {
+      if (!err) console.log('✅ 已订阅: ' + topicHb);
+    });
+  });
+
+  mqttClient.on('message', (topic, message) => {
+    try {
+      const payload = message.toString();
+      const data = JSON.parse(payload);
+
+      if (topic === topicData && data.id === 'BCU001') {
+        handleDataMessage(data);
+      } else if (topic === topicHb) {
+        handleHeartbeat(data);
+      }
+    } catch(e) {
+      console.warn('消息解析失败:', e.message);
+    }
+  });
+
+  mqttClient.on('error', (err) => {
+    console.error('MQTT Error:', err);
+    connected = false;
+    updateConnBadge(false);
+  });
+
+  mqttClient.on('close', () => {
+    connected = false;
+    updateConnBadge(false);
+    showToast('MQTT 已断开, 自动重连中...', 'error');
+  });
+
+  mqttClient.on('reconnect', () => {
+    showToast('正在重连...', 'info');
+  });
+}
+
+// ==================== DATA HANDLERS ====================
+function handleDataMessage(data) {
+  lastData = data;
+  packetCount++;
+
+  // 更新时间
+  const now = new Date();
+  $('updateTime').textContent = now.toLocaleTimeString('zh-CN');
+  $('packetCount').textContent = `收到数据包: ${packetCount}`;
+
+  // ---- 关键指标 ----
+  // 总电压: 原始值 ×0.1V → 显示 V
+  const totalVol = data.v ? (data.v / 10.0).toFixed(1) : '--';
+  $('val_total_vol').innerHTML = totalVol + '<span class="unit">V</span>';
+  $('val_vol_range').textContent =
+    `单体: ${data.cv_min ? (data.cv_min/1000.0).toFixed(3) : '--'}V ~ ${data.cv_max ? (data.cv_max/1000.0).toFixed(3) : '--'}V`;
+
+  // 电流: 原始值 ×0.1A → 显示 A
+  const curVal = data.c !== undefined ? (data.c / 10.0).toFixed(1) : '--';
+  $('val_current').innerHTML = curVal + '<span class="unit">A</span>';
+  $('val_power').textContent = data.pwr !== undefined ? `功率: ${data.pwr}W` : '功率: -- W';
+
+  // SOC / SOH / SOE
+  $('val_soc').innerHTML = (data.soc !== undefined ? (data.soc/10.0).toFixed(1) : '--') + '<span class="unit">%</span>';
+  $('val_soh').textContent = data.soh !== undefined ? (data.soh/10.0).toFixed(1) : '--';
+  $('val_soe').textContent = data.soe !== undefined ? (data.soe/10.0).toFixed(1) : '--';
+
+  // 充放电状态
+  const chargeCard = $('card_charge_state');
+  const chargeStateEl = $('val_charge_state');
+  if (data.chg === 1) {
+    chargeStateEl.textContent = '🔴 充电中';
+    chargeCard.style.borderLeft = '3px solid var(--red)';
+  } else if (data.dchg === 1) {
+    chargeStateEl.textContent = '🟢 放电中';
+    chargeCard.style.borderLeft = '3px solid var(--green)';
+  } else {
+    chargeStateEl.textContent = '⏸️ 待机';
+    chargeCard.style.borderLeft = '3px solid var(--text-dim)';
+  }
+  $('val_relay_p').textContent = data.relay?.p ? '✓' : '✗';
+  $('val_relay_n').textContent = data.relay?.n ? '✓' : '✗';
+
+  // ---- 单体电压 ----
+  $('val_cv_max').textContent = data.cv_max !== undefined ? data.cv_max + ' mV' : '--';
+  $('val_cv_min').textContent = data.cv_min !== undefined ? data.cv_min + ' mV' : '--';
+  $('val_cv_avg').textContent = data.cv_avg !== undefined ? data.cv_avg + ' mV' : '--';
+  $('val_cv_delta').textContent = data.cv_delta !== undefined ? data.cv_delta + ' mV' : '--';
+  $('val_cv_max_id').textContent = data.cv_max_id !== undefined ? '#' + data.cv_max_id : '--';
+  $('val_cv_min_id').textContent = data.cv_min_id !== undefined ? '#' + data.cv_min_id : '--';
+
+  // ---- 温度 ----
+  $('val_tp_max').textContent = data.tp_max !== undefined ? (data.tp_max/10.0).toFixed(1) + ' °C' : '--';
+  $('val_tp_min').textContent = data.tp_min !== undefined ? (data.tp_min/10.0).toFixed(1) + ' °C' : '--';
+  $('val_tp_avg').textContent = data.tp_avg !== undefined ? (data.tp_avg/10.0).toFixed(1) + ' °C' : '--';
+  $('val_tp_delta').textContent = data.tp_delta !== undefined ? (data.tp_delta/10.0).toFixed(1) + ' °C' : '--';
+  $('val_tp_max_id').textContent = data.tp_max_id !== undefined ? '#' + data.tp_max_id : '--';
+  $('val_tp_min_id').textContent = data.tp_min_id !== undefined ? '#' + data.tp_min_id : '--';
+
+  // ---- 系统信息 ----
+  $('val_seq').textContent = data.seq !== undefined ? '#' + data.seq : '--';
+  $('val_insu_p').textContent = data.insu_p !== undefined ? data.insu_p + ' kΩ' : '--';
+  $('val_insu_n').textContent = data.insu_n !== undefined ? data.insu_n + ' kΩ' : '--';
+  $('val_chg_cap').textContent = data.chg_cap !== undefined ? data.chg_cap + ' AH' : '--';
+  $('val_dchg_cap').textContent = data.dchg_cap !== undefined ? data.dchg_cap + ' AH' : '--';
+
+  // DTU 状态
+  const dtuStMap = { 0: '未知', 1: '初始化', 2: '在线', 3: '离线', 4: '异常' };
+  $('val_dtu_st').textContent = dtuStMap[data.dtu_st] || '--';
+
+  // ---- 告警 ----
+  updateAlarms(data);
+
+  // ---- 历史数据 ----
+  const label = now.toLocaleTimeString('zh-CN', { hour12: false });
+  historyData.labels.push(label);
+  historyData.voltage.push(totalVol !== '--' ? parseFloat(totalVol) : null);
+  historyData.soc.push(data.soc !== undefined ? data.soc / 10.0 : null);
+  historyData.current.push(curVal !== '--' ? parseFloat(curVal) : null);
+  historyData.temp.push(data.tp_max !== undefined ? data.tp_max / 10.0 : null);
+
+  // 限制数据点数量
+  while (historyData.labels.length > MAX_HISTORY) {
+    historyData.labels.shift();
+    historyData.voltage.shift();
+    historyData.soc.shift();
+    historyData.current.shift();
+    historyData.temp.shift();
+  }
+
+  updateChart();
+}
+
+function handleHeartbeat(data) {
+  console.log('💓 心跳:', data.seq);
+  // 心跳包保持连接活跃
+}
+
+function updateAlarms(data) {
+  const card = $('alarmCard');
+  const levelEl = $('alarmLevel');
+  const alarmLevel = data.alarm || 0;
+  const alarms = data.alarms || {};
+
+  // 更新告警卡片样式
+  card.className = 'card alarm-card chart-full';
+  if (alarmLevel >= 2) {
+    card.classList.add('error');
+    levelEl.textContent = '🔴 ' + alarmLevel + '级告警';
+    levelEl.style.color = 'var(--red)';
+  } else if (alarmLevel >= 1) {
+    card.classList.add('warn');
+    levelEl.textContent = '🟡 ' + alarmLevel + '级告警';
+    levelEl.style.color = 'var(--yellow)';
+  } else {
+    levelEl.textContent = '🟢 无告警';
+    levelEl.style.color = 'var(--green)';
+  }
+
+  // 更新各告警项
+  const items = $('alarmGrid').querySelectorAll('.alarm-item');
+  items.forEach(item => {
+    const alarmKey = item.getAttribute('data-alarm');
+    if (alarms[alarmKey] === 1 || alarms[alarmKey] === true) {
+      item.classList.add('active');
+    } else {
+      item.classList.remove('active');
+    }
+  });
+}
+
+// ==================== CHART ====================
+let chartInstance = null;
+
+function updateChart() {
+  const chartType = $('chartSelect').value;
+  let dataKey, label, unit, color;
+
+  switch(chartType) {
+    case 'voltage': dataKey = 'voltage'; label = '总电压'; unit = 'V';  color = '#3b82f6'; break;
+    case 'soc':     dataKey = 'soc';     label = 'SOC';   unit = '%';  color = '#10b981'; break;
+    case 'current': dataKey = 'current'; label = '电流';  unit = 'A';  color = '#f59e0b'; break;
+    case 'temp':    dataKey = 'temp';    label = '最高温度'; unit = '°C'; color = '#f97316'; break;
+  }
+
+  const ctx = $('historyChart').getContext('2d');
+
+  if (chartInstance) chartInstance.destroy();
+
+  chartInstance = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: historyData.labels,
+      datasets: [{
+        label: label + ' (' + unit + ')',
+        data: historyData[dataKey],
+        borderColor: color,
+        backgroundColor: color + '20',
+        borderWidth: 2,
+        fill: true,
+        tension: 0.3,
+        pointRadius: 1,
+        pointHoverRadius: 5,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 300 },
+      plugins: {
+        legend: { display: false },
+      },
+      scales: {
+        x: {
+          ticks: { color: '#9ca3af', font: { size: 10 }, maxTicksLimit: 10 },
+          grid: { color: 'rgba(255,255,255,0.05)' },
+        },
+        y: {
+          ticks: { color: '#9ca3af', font: { size: 10 }, callback: v => v + unit },
+          grid: { color: 'rgba(255,255,255,0.05)' },
+          beginAtZero: false,
+        }
+      },
+      interaction: {
+        intersect: false,
+        mode: 'index',
+      }
+    }
+  });
+}
+
+$('chartSelect').addEventListener('change', updateChart);
+
+// ==================== COMMANDS ====================
+function sendCmd(cmdType) {
+  if (!connected || !mqttClient) {
+    showToast('❌ 未连接到 MQTT Broker', 'error');
+    return;
+  }
+
+  const cmdMsg = JSON.stringify({
+    id: 'WEB001',
+    cmd: cmdType,
+    ts: Date.now()
+  });
+
+  mqttClient.publish(MQTT_CONFIG.topicCmd, cmdMsg, { qos: 1 }, (err) => {
+    if (!err) {
+      showToast('✅ 指令已发送: ' + cmdType, 'ok');
+      $('cmdResult').textContent = '已发送: ' + cmdType + ' @ ' + new Date().toLocaleTimeString();
+    } else {
+      showToast('❌ 发送失败: ' + err.message, 'error');
+    }
+  });
+}
+
+// ==================== UI HELPERS ====================
+function updateConnBadge(isConnected) {
+  const badge = $('connBadge');
+  const dot = badge.querySelector('.status-dot');
+  const text = $('connText');
+
+  if (isConnected) {
+    badge.className = 'status-badge status-online';
+    dot.className = 'status-dot online';
+    text.textContent = '已连接';
+  } else {
+    badge.className = 'status-badge status-offline';
+    dot.className = 'status-dot offline';
+    text.textContent = '未连接';
+  }
+}
+
+function showToast(msg, type) {
+  const container = $('toastContainer');
+  const toast = document.createElement('div');
+  toast.className = 'toast ' + type;
+  toast.textContent = msg;
+  container.appendChild(toast);
+  setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 300); }, 3000);
+}
+
+$('brokerInfo').textContent = MQTT_CONFIG.broker + ':' + MQTT_CONFIG.port;
+
+// ==================== INIT ====================
+// 页面加载时连接
+connectMQTT();
+
+// 初始化空图表
+setTimeout(updateChart, 500);
+
+// 定期刷新图表
+setInterval(updateChart, 10000);
+
+console.log('🚀 BMS Dashboard v1.0 Loaded');
+console.log('📡 MQTT Broker:', MQTT_CONFIG.broker + ':' + MQTT_CONFIG.port);
+console.log('📥 订阅:', MQTT_CONFIG.topicData);
+console.log('📤 发布:', MQTT_CONFIG.topicCmd);
+</script>
+</body>
+</html>
